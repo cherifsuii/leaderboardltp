@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Club Leaderboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        .gold-badge {
+            background-color: #ffd700;
+            color: #000;
+        }
+        .silver-badge {
+            background-color: #c0c0c0;
+            color: #000;
+        }
+        .bronze-badge {
+            background-color: #cd7f32;
+            color: #fff;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800">
+    <div id="loading-spinner" class="fixed inset-0 bg-white flex justify-center items-center z-50">
+        <div class="animate-spin rounded-full h-32 w-32 border-t-2 border-b-2 border-blue-500"></div>
+    </div>
+
+    <div id="app" class="hidden container mx-auto p-4">
+        <!-- Header -->
+        <header id="header" class="mb-8 p-4 bg-white rounded-lg shadow">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h1 class="text-3xl font-bold">Club Leaderboard</h1>
+                    <p class="text-sm text-gray-500">UID: <span id="user-uid"></span></p>
+                </div>
+                <div class="text-right">
+                    <div class="flex items-center gap-2 cursor-pointer" id="edit-name-button">
+                        <span id="user-name" class="text-xl font-semibold"></span>
+                        <i data-lucide="edit-2" class="w-4 h-4"></i>
+                    </div>
+                    <p><span id="user-points" class="font-bold">0</span> points</p>
+                </div>
+            </div>
+        </header>
+
+        <main class="grid md:grid-cols-3 gap-8">
+            <div class="md:col-span-2 space-y-8">
+                <!-- Task List -->
+                <section id="task-list" class="p-4 bg-white rounded-lg shadow">
+                    <h2 class="text-2xl font-bold mb-4">Daily Tasks</h2>
+                    <div id="tasks-container" class="space-y-4">
+                        <p>Loading tasks...</p>
+                    </div>
+                </section>
+
+                <!-- Admin Panel -->
+                <section id="admin-panel" class="p-4 bg-white rounded-lg shadow">
+                    <h2 class="text-2xl font-bold mb-4">Admin: Add New Task</h2>
+                    <form id="add-task-form" class="space-y-4">
+                        <input type="text" id="task-name-input" placeholder="Task Name" class="w-full p-2 border rounded-lg" required>
+                        <textarea id="task-desc-input" placeholder="Task Description" class="w-full p-2 border rounded-lg" required></textarea>
+                        <input type="number" id="task-points-input" placeholder="Points" class="w-full p-2 border rounded-lg" required>
+                        <button type="submit" class="w-full bg-green-500 text-white px-4 py-2 rounded-lg hover:bg-green-600 transition-colors">Add Task</button>
+                    </form>
+                </section>
+            </div>
+
+            <!-- Leaderboard -->
+            <aside id="leaderboard" class="p-4 bg-white rounded-lg shadow">
+                <h2 class="text-2xl font-bold mb-4">Leaderboard</h2>
+                <ul id="leaderboard-list" class="space-y-2">
+                    <p>Loading leaderboard...</p>
+                </ul>
+            </aside>
+        </main>
+    </div>
+
+    <!-- Edit Name Modal -->
+    <div id="edit-name-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center z-40">
+        <div class="bg-white p-6 rounded-lg shadow-xl w-full max-w-sm">
+            <h3 class="text-xl font-bold mb-4">Change Your Name</h3>
+            <form id="edit-name-form">
+                <input type="text" id="new-name-input" class="w-full p-2 border rounded-lg mb-4" placeholder="Enter new name" required>
+                <div class="flex justify-end gap-2">
+                    <button type="button" id="cancel-edit-btn" class="bg-gray-300 px-4 py-2 rounded-lg hover:bg-gray-400">Cancel</button>
+                    <button type="submit" class="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Firebase and App Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, serverTimestamp, onSnapshot, collection, query, orderBy, writeBatch, increment, updateDoc, addDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+        // TODO: Replace with your own Firebase project configuration
+        const firebaseConfig = {
+            apiKey: "YOUR_API_KEY",
+            authDomain: "YOUR_AUTH_DOMAIN",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_STORAGE_BUCKET",
+            messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // UI Elements
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const appContainer = document.getElementById('app');
+        const userUidEl = document.getElementById('user-uid');
+        const userNameEl = document.getElementById('user-name');
+        const userPointsEl = document.getElementById('user-points');
+        const tasksContainer = document.getElementById('tasks-container');
+        const leaderboardList = document.getElementById('leaderboard-list');
+
+        let currentUser = null;
+        let currentUserData = null;
+
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUser = user;
+                const userRef = doc(db, "users", user.uid);
+                const userSnap = await getDoc(userRef);
+
+                if (!userSnap.exists()) {
+                    try {
+                        await setDoc(userRef, {
+                            name: "New Member",
+                            points: 0,
+                            completedTasks: {},
+                            createdAt: serverTimestamp()
+                        });
+                    } catch (error) {
+                        console.error("Error creating user document:", error);
+                    }
+                }
+
+                loadingSpinner.classList.add('hidden');
+                appContainer.classList.remove('hidden');
+
+                userUidEl.textContent = user.uid;
+
+                // Attach real-time listeners
+                listenToUserDoc(user.uid);
+                listenToTasks();
+                listenToLeaderboard();
+
+            } else {
+                signInAnonymously(auth).catch((error) => {
+                    console.error("Anonymous sign-in failed:", error);
+                    loadingSpinner.innerHTML = 'Authentication failed. Please try again later.';
+                });
+            }
+        });
+
+        function listenToUserDoc(uid) {
+            const userRef = doc(db, "users", uid);
+            onSnapshot(userRef, (doc) => {
+                if (doc.exists()) {
+                    currentUserData = { id: doc.id, ...doc.data() };
+                    userNameEl.textContent = currentUserData.name;
+                    userPointsEl.textContent = currentUserData.points;
+                    // Re-render tasks to update button states
+                    listenToTasks();
+                }
+            });
+        }
+
+        function listenToTasks() {
+            const tasksRef = collection(db, "tasks");
+            const q = query(tasksRef, orderBy("points"));
+            onSnapshot(q, (snapshot) => {
+                tasksContainer.innerHTML = '';
+                if (snapshot.empty) {
+                    tasksContainer.innerHTML = '<p>No tasks available at the moment.</p>';
+                    return;
+                }
+                snapshot.forEach(doc => {
+                    const task = { id: doc.id, ...doc.data() };
+                    const taskEl = document.createElement('div');
+                    taskEl.className = 'p-4 bg-gray-50 rounded-lg flex justify-between items-center';
+
+                    const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+                    const isCompletedToday = currentUserData?.completedTasks?.[task.id] === today;
+
+                    taskEl.innerHTML = `
+                        <div>
+                            <h3 class="font-bold text-lg">${task.name}</h3>
+                            <p class="text-gray-600">${task.description}</p>
+                            <p class="text-blue-500 font-semibold">${task.points} points</p>
+                        </div>
+                        <button data-task-id="${task.id}" data-task-points="${task.points}"
+                                class="complete-task-btn ${isCompletedToday ? 'bg-green-500 cursor-not-allowed' : 'bg-blue-500 hover:bg-blue-600'} text-white px-4 py-2 rounded-lg transition-colors flex items-center gap-2"
+                                ${isCompletedToday ? 'disabled' : ''}>
+                            ${isCompletedToday ? 'Done <i data-lucide="check-circle" class="w-4 h-4"></i>' : 'Complete'}
+                        </button>
+                    `;
+                    tasksContainer.appendChild(taskEl);
+                });
+                lucide.createIcons();
+            });
+        }
+
+        function listenToLeaderboard() {
+            const usersRef = collection(db, "users");
+            const q = query(usersRef, orderBy("points", "desc"));
+            onSnapshot(q, (snapshot) => {
+                leaderboardList.innerHTML = '';
+                 if (snapshot.empty) {
+                    leaderboardList.innerHTML = '<p>Leaderboard is empty.</p>';
+                    return;
+                }
+                const users = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+
+                users.slice(0, 10).forEach((user, index) => {
+                    const rank = index + 1;
+                    const li = document.createElement('li');
+
+                    let badgeClass = '';
+                    if (rank === 1) badgeClass = 'gold-badge';
+                    else if (rank === 2) badgeClass = 'silver-badge';
+                    else if (rank === 3) badgeClass = 'bronze-badge';
+
+                    const isCurrentUser = user.id === currentUser.uid;
+
+                    li.className = `flex items-center justify-between p-2 rounded-lg ${isCurrentUser ? 'bg-blue-100' : ''}`;
+                    li.innerHTML = `
+                        <div class="flex items-center">
+                            <span class="mr-4 font-bold w-8 text-center py-1 rounded-full ${badgeClass}">${rank}</span>
+                            <span>${user.name}</span>
+                        </div>
+                        <span class="font-bold">${user.points} points</span>
+                    `;
+                    leaderboardList.appendChild(li);
+                });
+            });
+        }
+
+        // --- Core Logic Event Listeners ---
+
+        // Event Delegation for completing tasks
+        tasksContainer.addEventListener('click', async (e) => {
+            if (e.target.classList.contains('complete-task-btn')) {
+                const button = e.target;
+                const taskId = button.dataset.taskId;
+                const taskPoints = parseInt(button.dataset.taskPoints, 10);
+                const userRef = doc(db, "users", currentUser.uid);
+
+                // Daily completion check
+                const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+                if (currentUserData?.completedTasks?.[taskId] === today) {
+                    alert("You have already completed this task today.");
+                    return;
+                }
+
+                try {
+                    const batch = writeBatch(db);
+                    // Increment points
+                    batch.update(userRef, { points: increment(taskPoints) });
+                    // Log completion date
+                    batch.update(userRef, { [`completedTasks.${taskId}`]: today });
+                    await batch.commit();
+                } catch (error) {
+                    console.error("Error completing task:", error);
+                    alert("Failed to complete task. Please try again.");
+                }
+            }
+        });
+
+        // Admin panel: Add new task
+        const addTaskForm = document.getElementById('add-task-form');
+        addTaskForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const name = document.getElementById('task-name-input').value;
+            const description = document.getElementById('task-desc-input').value;
+            const points = parseInt(document.getElementById('task-points-input').value, 10);
+
+            if (!name || !description || isNaN(points) || points <= 0) {
+                alert("Please fill out all fields correctly.");
+                return;
+            }
+
+            try {
+                await addDoc(collection(db, "tasks"), { name, description, points });
+                addTaskForm.reset();
+            } catch (error) {
+                console.error("Error adding task:", error);
+                alert("Failed to add task.");
+            }
+        });
+
+        // Edit Name Modal Logic
+        const editNameModal = document.getElementById('edit-name-modal');
+        const editNameButton = document.getElementById('edit-name-button');
+        const cancelEditBtn = document.getElementById('cancel-edit-btn');
+        const editNameForm = document.getElementById('edit-name-form');
+        const newNameInput = document.getElementById('new-name-input');
+
+        editNameButton.addEventListener('click', () => {
+            newNameInput.value = currentUserData.name;
+            editNameModal.classList.remove('hidden');
+        });
+
+        cancelEditBtn.addEventListener('click', () => {
+            editNameModal.classList.add('hidden');
+        });
+
+        editNameForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const newName = newNameInput.value.trim();
+            if (newName && newName !== currentUserData.name) {
+                const userRef = doc(db, "users", currentUser.uid);
+                try {
+                    await updateDoc(userRef, { name: newName });
+                    editNameModal.classList.add('hidden');
+                } catch (error) {
+                    console.error("Error updating name:", error);
+                    alert("Failed to update name.");
+                }
+            } else {
+                editNameModal.classList.add('hidden');
+            }
+        });
+
+        // Initialize Lucide icons
+        lucide.createIcons();
+    </script>
+</body>
+</html>
